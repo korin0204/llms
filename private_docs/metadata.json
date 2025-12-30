@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "defaults": {
+    "audience": "lab"
+  },
+  "files": {
+    "00_overview.md": {
+      "title": "研究室プライベート知見（ダミー）",
+      "project": "lab-ops",
+      "tags": ["overview", "constraints"],
+      "date": "2025-12-01"
+    },
+    "10_experiment_playbook.md": {
+      "title": "実験プレイブック（ダミー）",
+      "project": "lab-ops",
+      "tags": ["playbook", "experiment"],
+      "audience": "M1"
+    },
+    "20_paper_notes_dummy.tex": {
+      "title": "論文メモ（ダミーTeX）",
+      "project": "paper-notes",
+      "tags": ["tex", "paper"],
+      "audience": "M2"
+    },
+    "30_notion_structure_guide.md": {
+      "title": "Notion構造ガイド（ダミー）",
+      "project": "knowledge-base",
+      "tags": ["notion", "structure"]
+    },
+    "ミーティング.md": {
+      "title": "ミーティング議事録（ダミー）",
+      "project": "lab-ops",
+      "tags": ["meeting", "minutes"],
+      "date": "2025-11-15"
+    },
+    "計算機環境.md": {
+      "title": "計算機環境セットアップ（ダミー）",
+      "project": "lab-ops",
+      "tags": ["setup", "environment"]
+    },
+    "出張.md": {
+      "title": "出張手続きガイド（ダミー）",
+      "project": "lab-ops",
+      "tags": ["travel", "procedure"]
+    }
+  }
+}

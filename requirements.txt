@@ -1,0 +1,10 @@
+langgraph>=0.2.0
+langchain>=0.2.0
+langchain-community>=0.2.0
+langchain-core>=0.2.0
+langchain-tavily>=0.1.0
+langchain-google-genai>=2.0.0
+python-dotenv>=1.0.0
+pydantic>=2.7.0
+notion-client>=2.2.1
+pypdf>=4.3.1

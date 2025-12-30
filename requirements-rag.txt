@@ -1,0 +1,5 @@
+# Optional dependencies for RAG mode
+# NOTE: This is intentionally separated to keep the base install light.
+langchain-text-splitters>=0.2.0
+langchain-chroma>=0.1.0
+chromadb>=0.5.0
