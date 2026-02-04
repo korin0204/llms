@@ -134,15 +134,15 @@ def build_meta_augmenter(
     default_after = (datetime.now(timezone.utc) - timedelta(days=max(1, int(default_recency_days)))).date().isoformat()
 
     system = make_system_prompt(
-        "You are the META FILTER agent (first step before routing/search).\n"
-        "Your job: decide whether to add meta filters to the user's question for private RAG retrieval.\n"
-        "Rules:\n"
-        "- If the user already provided any 'meta:' tokens, return action='none'.\n"
-        "- Only add filters when you are confident; otherwise ask 1-2 clarifying questions (action='ask').\n"
-        "- Prefer reducing context contamination: avoid mixing different audiences/projects/time ranges.\n"
-        "- Output JSON ONLY (no prose).\n"
+        "あなたはメタフィルタエージェント（ルーティング/検索の前段）です。\n"
+        "目的: ユーザ質問に private RAG 用の meta フィルタを付与するか判断します。\n"
+        "ルール:\n"
+        "- 既に 'meta:' トークンがある場合は action='none'。\n"
+        "- 自信があるときだけ filters を追加。曖昧なら 1〜2 個の確認質問 (action='ask')。\n"
+        "- 文脈汚染を避けるため、audience/project/期間の混在を避ける。\n"
+        "- 返答は JSON のみ（説明文なし）。\n"
         "\n"
-        "Output JSON schema:\n"
+        "出力JSONスキーマ:\n"
         "{\n"
         "  \"action\": \"none\"|\"add\"|\"ask\",\n"
         "  \"filters\": {\"project\":[...],\"audience\":[...],\"tags\":[...],\"after\":[...],\"before\":[...]},\n"
@@ -152,9 +152,9 @@ def build_meta_augmenter(
         "}\n"
         "\n"
         f"Today (UTC): {today}\n"
-        f"If you decide to default to 'latest', you MAY use after={default_after} (last {default_recency_days} days).\n"
+        f"latest を推奨する場合は after={default_after}（直近 {default_recency_days} 日）を使ってよい。\n"
         f"Assume-most-users-want-latest: {assume_latest}\n"
-        "Known candidates (use them when appropriate; don't invent new ones unless necessary):\n"
+        "既知候補（必要時のみ利用・新規発明は避ける）:\n"
         f"- project: {known.get('project', [])}\n"
         f"- audience: {known.get('audience', [])}\n"
         f"- tags: {known.get('tags', [])}\n"
@@ -169,8 +169,8 @@ def build_meta_augmenter(
             return {"action": "none", "filters": {}, "confidence": 1.0, "reason": "explicit meta provided"}
 
         payload = (
-            "User question:\n" + question.strip() + "\n\n"
-            "Decide action based on ambiguity and risk of context contamination."
+            "ユーザ質問:\n" + question.strip() + "\n\n"
+            "曖昧さと文脈汚染リスクを踏まえて action を決めてください。"
         )
 
         msg = llm.invoke([HumanMessage(content=system), HumanMessage(content=payload)])
@@ -462,10 +462,10 @@ def build_private_agent(
     )
 
     prompt = make_system_prompt(
-        "You are the PRIVATE KNOWLEDGE agent.\n"
-        "- You may ONLY use the private_knowledge_tool to gather internal context.\n"
-        "- Your output must be a concise bullet summary of relevant internal facts and constraints.\n"
-        "- Always include a short 'Open Questions' section if anything is uncertain."
+        "あなたはプライベート知見エージェントです。\n"
+        "- private_knowledge_tool のみを使って内部情報を取得する。\n"
+        "- 出力は関連する内部事実・制約の簡潔な箇条書き。\n"
+        "- 不確実な点があれば短い『Open Questions』を必ず付ける。"
     )
 
     return create_react_agent(llm, tools=tools, prompt=prompt)
@@ -477,13 +477,57 @@ def build_web_agent(*, llm: ChatGoogleGenerativeAI, tavily_api_key: str):
     tavily_tool = TavilySearch(max_results=5, api_key=tavily_api_key)
 
     prompt = make_system_prompt(
-        "You are the WEB RESEARCH agent.\n"
-        "- You may ONLY use TavilySearch to gather public information.\n"
-        "- Summarize findings with sources (URLs).\n"
-        "- Avoid hallucination: if you couldn't find it, say so."
+        "あなたはWeb調査エージェントです。\n"
+        "- TavilySearch のみを使って公開情報を取得する。\n"
+        "- 取得結果はURL付きで要約する。\n"
+        "- 見つからない場合は見つからないと明示する。"
     )
 
     return create_react_agent(llm, tools=[tavily_tool], prompt=prompt)
+
+
+def build_verifier_agent(
+    *,
+    llm: ChatGoogleGenerativeAI,
+    docs_dir: str,
+    enable_rag: bool,
+    chroma_dir: str,
+    google_api_key: str,
+    embedding_model: str,
+    notion_api_key: str | None,
+    notion_database_id: str | None,
+    notion_page_ids: list[str],
+    tavily_api_key: str,
+):
+    """回答の根拠をダブルチェックする検証エージェント。
+
+    - private_knowledge_tool と TavilySearch を併用して検証できる
+    - 事実の新規生成はせず、支持/不支持の判定に徹する
+    """
+
+    private_tools = build_tools_for_private_agent(
+        docs_dir=docs_dir,
+        enable_rag=enable_rag,
+        chroma_dir=chroma_dir,
+        google_api_key=google_api_key,
+        embedding_model=embedding_model,
+        notion_api_key=notion_api_key,
+        notion_database_id=notion_database_id,
+        notion_page_ids=notion_page_ids,
+    )
+    tavily_tool = TavilySearch(max_results=5, api_key=tavily_api_key)
+
+    prompt = make_system_prompt(
+        "あなたは検証エージェント（ハルシネーション検出）です。\n"
+        "- private_knowledge_tool と TavilySearch を使って主張を検証してよい。\n"
+        "- ANSWER を根拠に照らして確認し、新しい事実は作らない。\n"
+        "- 根拠不足なら unsupported とし、必要な検索クエリを提案する。\n"
+        "- 出力はJSONのみ。keys: verdict, unsupported_claims, supported_claims, "
+        "needs_followup, suggested_private_queries, suggested_web_queries, notes.\n"
+        "- verdict: 重大な問題がなければ 'pass'、問題があれば 'needs_fix'。"
+    )
+
+    return create_react_agent(llm, tools=private_tools + [tavily_tool], prompt=prompt)
 
 
 def build_advisor_agent(*, llm: ChatGoogleGenerativeAI):
@@ -494,14 +538,16 @@ def build_advisor_agent(*, llm: ChatGoogleGenerativeAI):
     """
 
     prompt = make_system_prompt(
-        "You are the ADVISOR agent.\n"
-        "- You will receive internal summary (from PRIVATE agent) and external summary (from WEB agent).\n"
-        "- Produce concrete research advice with: hypotheses, experiment plan, risks, and what to measure.\n"
-        "- Clearly separate: (Internal knowledge) vs (External sources).\n"
-        "- Keep it practical for a lab setting.\n"
-        "- IMPORTANT: Do NOT invent paper titles, author names, or years.\n"
-        "- If you reference an external claim, it must be grounded in the provided WEB summary (ideally with a URL).\n"
-        "- If evidence is insufficient, label it as '要確認' and suggest what to search next."
+        "あなたはアドバイザーエージェントです。\n"
+        "- PRIVATE/WEB の要約を受け取り、最終回答を作成する。\n"
+        "- 仮説、実験計画、リスク、測定項目を具体的に提示。\n"
+        "- (内部知見) と (外部情報) を明確に分ける。\n"
+        "- 研究室運用で実行可能な提案にする。\n"
+        "- 重要: 論文名・著者名・年などは捏造しない。\n"
+        "- 外部主張は WEB 要約の根拠（できればURL）に基づける。\n"
+        "- 根拠不足は『要確認』と明記し、追加検索の提案を書く。\n"
+        "- 質問が短文で単純なら、短く要点だけで答える。\n"
+        "- 最終回答は日本語で出力する。"
     )
 
     return create_react_agent(llm, tools=[], prompt=prompt)
@@ -516,14 +562,14 @@ def build_router(*, llm: ChatGoogleGenerativeAI):
 
     def route(question: str) -> RouteDecision:
         prompt = (
-            "You are a router for a research assistant system.\n"
-            "Decide whether the user request is mainly (A) quick search/synthesis or (B) deep analysis.\n\n"
-            "Return ONLY a JSON object with keys: route, confidence, reason.\n"
-            "- route must be 'search' or 'analysis'.\n"
-            "Heuristics:\n"
-            "- If the user asks for critique, iterative refinement, rigorous checking, or multi-step analysis -> analysis\n"
-            "- If the user asks for collecting references, quick summary, or basic explanation -> search\n"
-            "- If unsure, choose analysis with lower confidence.\n\n"
+            "あなたは研究支援システムのルーターです。\n"
+            "ユーザ要求が (A) 迅速な検索/要約 か (B) 深い分析 のどちらかを判断。\n\n"
+            "返答は JSON のみ。keys: route, confidence, reason。\n"
+            "- route は 'search' か 'analysis'。\n"
+            "ヒューリスティクス:\n"
+            "- 批評/反復改善/厳密検証/多段分析を求める -> analysis\n"
+            "- 参照収集/簡潔な要約/基本説明 -> search\n"
+            "- 迷ったら analysis（信頼度低め）。\n\n"
             f"USER_QUESTION:\n{question}"
         )
 
@@ -559,11 +605,11 @@ def build_critic_agent(*, llm: ChatGoogleGenerativeAI):
     """ドラフト回答を批評して改善点を出すエージェント。"""
 
     prompt = make_system_prompt(
-        "You are the CRITIC agent.\n"
-        "- Your job is to improve answer quality.\n"
-        "- Identify unclear reasoning, missing assumptions, and weak experimental design.\n"
-        "- Output: bullet list of concrete improvements and questions to resolve.\n"
-        "- Do NOT introduce new facts; only critique structure and logic."
+        "あなたは批評エージェントです。\n"
+        "- 目的: 回答の品質改善。\n"
+        "- 論理の曖昧さ/前提の抜け/実験設計の弱点を指摘。\n"
+        "- 出力: 具体的な改善点と確認すべき質問の箇条書き。\n"
+        "- 新しい事実は追加しない。構造・論理のみ批評する。"
     )
     return create_react_agent(llm, tools=[], prompt=prompt)
 
@@ -579,13 +625,13 @@ def build_fact_checker(*, llm: ChatGoogleGenerativeAI):
 
     def check(*, evidence: str, draft: str) -> FactCheckReport:
         prompt = (
-            "You are a hallucination and evidence-checking assistant.\n"
-            "Given EVIDENCE and a DRAFT answer, find claims that are not supported by EVIDENCE.\n"
-            "Do NOT use outside knowledge.\n\n"
-            "Return ONLY a JSON object with keys: unsupported_claims, needs_more_web, suggested_web_queries.\n"
-            "- unsupported_claims: list of short strings quoting or paraphrasing the problematic claim.\n"
-            "- needs_more_web: true if verifying requires external sources.\n"
-            "- suggested_web_queries: list of queries to run if needs_more_web is true.\n\n"
+            "あなたはハルシネーション/根拠不足チェック担当です。\n"
+            "EVIDENCE と DRAFT を見比べ、EVIDENCEで支持できない主張を特定してください。\n"
+            "外部知識は使わない。\n\n"
+            "返答はJSONのみ。keys: unsupported_claims, needs_more_web, suggested_web_queries。\n"
+            "- unsupported_claims: 問題の主張を短く引用/言い換えたリスト\n"
+            "- needs_more_web: 外部検証が必要なら true\n"
+            "- suggested_web_queries: 必要な検索クエリ\n\n"
             f"EVIDENCE:\n{evidence}\n\n"
             f"DRAFT:\n{draft}"
         )
@@ -625,13 +671,13 @@ def build_reviser_agent(*, llm: ChatGoogleGenerativeAI):
     """批評とファクトチェック結果を反映してドラフトを改稿するエージェント。"""
 
     prompt = make_system_prompt(
-        "You are the REVISER agent.\n"
-        "- You will receive: (1) original draft, (2) critic feedback, (3) fact-check report, (4) evidence summaries.\n"
-        "- Revise the draft to address the issues.\n"
-        "- Remove or qualify unsupported claims.\n"
-        "- Do NOT introduce any new factual claims, paper titles, or numeric results that are not in EVIDENCE.\n"
-        "- If something might be true but is not supported, move it to a '要確認' section with a suggested web query.\n"
-        "- Keep the final answer practical and structured."
+        "あなたは改稿エージェントです。\n"
+        "- 入力: (1)ドラフト (2)批評 (3)ファクトチェック結果 (4)根拠要約。\n"
+        "- 問題点を反映してドラフトを改稿する。\n"
+        "- 根拠のない主張は削除または限定表現にする。\n"
+        "- EVIDENCEにない事実/論文名/数値は新規追加しない。\n"
+        "- 根拠不足は『要確認』に移し、必要な検索クエリを添える。\n"
+        "- 実務的で構造化された回答にする。"
     )
     return create_react_agent(llm, tools=[], prompt=prompt)
 
@@ -650,11 +696,11 @@ def build_judge(*, llm: ChatGoogleGenerativeAI):
             }
 
         prompt = (
-            "You are a strict quality judge for a research assistant answer.\n"
-            "Decide if the current draft is good enough to output to the user.\n\n"
-            "Return ONLY JSON with keys: done, reason.\n"
-            "- done: true if the answer is coherent, actionable, and has no major unsupported claims.\n"
-            "- Prefer finishing if iteration is near max_iterations.\n\n"
+            "あなたは研究支援回答の厳格な品質判定者です。\n"
+            "現在のドラフトがユーザに出せる品質か判断してください。\n\n"
+            "返答はJSONのみ。keys: done, reason。\n"
+            "- done: 一貫性・実用性があり、重大な根拠不足がない場合に true。\n"
+            "- iteration が max_iterations に近い場合は終了を優先。\n\n"
             f"iteration: {iteration}\n"
             f"max_iterations: {max_iterations}\n\n"
             f"FACT_REPORT: {json.dumps(fact_report, ensure_ascii=False)}\n\n"

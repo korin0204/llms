@@ -949,6 +949,22 @@ def search_private_knowledge(
         )
 
     if not enable_rag:
+        # metaフィルタがある場合は、documentモードのみ事前に絞り込む
+        if meta_filters:
+            filtered = [d for d in documents if _doc_matches_filters(d, meta_filters)]
+            if not filtered:
+                readable_filters = ", ".join(
+                    f"{k}={','.join(v)}" for k, v in meta_filters.items() if v
+                )
+                return PrivateKnowledgeResult(
+                    mode="document",
+                    context=(
+                        "(No private documents matched the provided meta filters.)\n"
+                        f"Filters: {readable_filters or '(none)'}"
+                    ),
+                    sources=[],
+                )
+            documents = filtered
         # --- RAGなし: 全体をある程度のサイズに収めてLLMへ渡す ---
         context, sources = _format_documents_for_context(documents)
         return PrivateKnowledgeResult(mode="document", context=context, sources=sources)
@@ -999,6 +1015,19 @@ def search_private_knowledge(
     if meta_filters:
         retrieved = [d for d in retrieved if _doc_matches_filters(d, meta_filters)]
     retrieved = _rerank_and_dedupe(retrieved, k=k)
+
+    if not retrieved:
+        readable_filters = ", ".join(
+            f"{k}={','.join(v)}" for k, v in meta_filters.items() if v
+        )
+        return PrivateKnowledgeResult(
+            mode="rag",
+            context=(
+                "(No private documents matched the provided meta filters.)\n"
+                f"Filters: {readable_filters or '(none)'}"
+            ),
+            sources=[],
+        )
 
     context, sources = _format_documents_for_context(retrieved)
     return PrivateKnowledgeResult(mode="rag", context=context, sources=sources)

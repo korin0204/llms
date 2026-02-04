@@ -1,0 +1,5 @@
+Metadata-Version: 2.4
+Name: lab-multi-agent
+Version: 0.1.0
+Summary: LangGraph multi-agent: private lab knowledge + web research (Gemini + Tavily)
+Requires-Python: >=3.10

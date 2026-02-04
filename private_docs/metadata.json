@@ -4,44 +4,209 @@
     "audience": "lab"
   },
   "files": {
-    "00_overview.md": {
+    "knowledge/00_overview.md": {
       "title": "研究室プライベート知見（ダミー）",
       "project": "lab-ops",
       "tags": ["overview", "constraints"],
       "date": "2025-12-01"
     },
-    "10_experiment_playbook.md": {
+    "experiments/10_experiment_playbook.md": {
       "title": "実験プレイブック（ダミー）",
       "project": "lab-ops",
       "tags": ["playbook", "experiment"],
       "audience": "M1"
     },
-    "20_paper_notes_dummy.tex": {
+    "papers/20_paper_notes_dummy.tex": {
       "title": "論文メモ（ダミーTeX）",
       "project": "paper-notes",
       "tags": ["tex", "paper"],
       "audience": "M2"
     },
-    "30_notion_structure_guide.md": {
+    "knowledge/30_notion_structure_guide.md": {
       "title": "Notion構造ガイド（ダミー）",
       "project": "knowledge-base",
       "tags": ["notion", "structure"]
     },
-    "ミーティング.md": {
+    "meetings/ミーティング.md": {
       "title": "ミーティング議事録（ダミー）",
       "project": "lab-ops",
       "tags": ["meeting", "minutes"],
       "date": "2025-11-15"
     },
-    "計算機環境.md": {
+    "admin/it/計算機環境.md": {
       "title": "計算機環境セットアップ（ダミー）",
       "project": "lab-ops",
       "tags": ["setup", "environment"]
     },
-    "出張.md": {
+    "admin/travel/出張.md": {
       "title": "出張手続きガイド（ダミー）",
       "project": "lab-ops",
       "tags": ["travel", "procedure"]
+    },
+    "admin/handbook/研究室ルール.md": {
+      "title": "研究室ルール",
+      "project": "lab-ops",
+      "tags": ["rules", "handbook"],
+      "audience": "lab"
+    },
+    "admin/handbook/研究室運営マニュアル.md": {
+      "title": "研究室運営マニュアル",
+      "project": "lab-ops",
+      "tags": ["manual", "operations"],
+      "audience": "lab"
+    },
+    "admin/handbook/新入生向け研究室ガイド.md": {
+      "title": "新入生向け研究室ガイド",
+      "project": "lab-ops",
+      "tags": ["onboarding", "guide"],
+      "audience": "newcomer"
+    },
+    "reports/report2022-2025.txt": {
+      "title": "研究室レポート（2022-2025）",
+      "project": "lab-reports",
+      "tags": ["report", "annual"],
+      "audience": "lab",
+      "date": "2025-12-31"
+    },
+    "reports/report2022.txt": {
+      "title": "研究室レポート（2022）",
+      "project": "lab-reports",
+      "tags": ["report", "annual"],
+      "audience": "lab",
+      "date": "2022-12-31"
+    },
+    "reports/report2023.txt": {
+      "title": "研究室レポート（2023）",
+      "project": "lab-reports",
+      "tags": ["report", "annual"],
+      "audience": "lab",
+      "date": "2023-12-31"
+    },
+    "reports/report2024.txt": {
+      "title": "研究室レポート（2024）",
+      "project": "lab-reports",
+      "tags": ["report", "annual"],
+      "audience": "lab",
+      "date": "2024-12-31"
+    },
+    "reports/report2025.txt": {
+      "title": "研究室レポート（2025）",
+      "project": "lab-reports",
+      "tags": ["report", "annual"],
+      "audience": "lab",
+      "date": "2025-12-31"
+    },
+    "projects/connectome/2025-01-15_pipeline.md": {
+      "title": "Connectome pipeline 実験ログ（サンプル）",
+      "project": "connectome",
+      "tags": ["pipeline", "preprocess"],
+      "audience": "M1",
+      "date": "2025-01-15"
+    },
+    "admin/onboarding/compute_setup.md": {
+      "title": "新規メンバー計算機セットアップ（サンプル）",
+      "project": "lab-ops",
+      "tags": ["onboarding", "setup"],
+      "audience": "all",
+      "date": "2025-01-10"
+    },
+    "meetings/2025-01-20.md": {
+      "title": "ミーティング議事録（サンプル）",
+      "project": "lab-ops",
+      "tags": ["meeting", "minutes"],
+      "audience": "lab",
+      "date": "2025-01-20"
+    },
+    "meetings/2025-02-03.md": {
+      "title": "ミーティング議事録（架空）",
+      "project": "atlas-connectome",
+      "tags": ["meeting", "minutes", "research"],
+      "audience": "lab",
+      "date": "2025-02-03"
+    },
+    "meetings/2025-02-10.md": {
+      "title": "ミーティング議事録（架空）",
+      "project": "atlas-connectome",
+      "tags": ["meeting", "minutes", "research"],
+      "audience": "lab",
+      "date": "2025-02-10"
+    },
+    "meetings/2025-02-17.md": {
+      "title": "ミーティング議事録（架空）",
+      "project": "atlas-connectome",
+      "tags": ["meeting", "minutes", "research"],
+      "audience": "lab",
+      "date": "2025-02-17"
+    },
+    "meetings/2025-02-24.md": {
+      "title": "ミーティング議事録（架空）",
+      "project": "atlas-connectome",
+      "tags": ["meeting", "minutes", "research"],
+      "audience": "lab",
+      "date": "2025-02-24"
+    },
+    "meetings/2025-03-03.md": {
+      "title": "ミーティング議事録（架空）",
+      "project": "atlas-connectome",
+      "tags": ["meeting", "minutes", "research"],
+      "audience": "lab",
+      "date": "2025-03-03"
+    },
+    "meetings/2025-03-10.md": {
+      "title": "ミーティング議事録（架空）",
+      "project": "atlas-connectome",
+      "tags": ["meeting", "minutes", "research"],
+      "audience": "lab",
+      "date": "2025-03-10"
+    },
+    "meetings/2025-03-17.md": {
+      "title": "ミーティング議事録（架空）",
+      "project": "atlas-connectome",
+      "tags": ["meeting", "minutes", "research"],
+      "audience": "lab",
+      "date": "2025-03-17"
+    },
+    "meetings/2025-03-24.md": {
+      "title": "ミーティング議事録（架空）",
+      "project": "atlas-connectome",
+      "tags": ["meeting", "minutes", "research"],
+      "audience": "lab",
+      "date": "2025-03-24"
+    },
+    "meetings/2025-03-31.md": {
+      "title": "ミーティング議事録（架空）",
+      "project": "atlas-connectome",
+      "tags": ["meeting", "minutes", "research"],
+      "audience": "lab",
+      "date": "2025-03-31"
+    },
+    "meetings/2025-04-07.md": {
+      "title": "ミーティング議事録（架空）",
+      "project": "atlas-connectome",
+      "tags": ["meeting", "minutes", "research"],
+      "audience": "lab",
+      "date": "2025-04-07"
+    },
+    "meetings/2025-04-21.md": {
+      "title": "ミーティング議事録（架空）",
+      "project": "atlas-connectome",
+      "tags": ["meeting", "minutes", "research"],
+      "audience": "lab",
+      "date": "2025-04-21"
+    },
+    "meetings/2025-05-12.md": {
+      "title": "ミーティング議事録（架空）",
+      "project": "atlas-connectome",
+      "tags": ["meeting", "minutes", "research"],
+      "audience": "lab",
+      "date": "2025-05-12"
+    },
+    "meetings/2025-05-26.md": {
+      "title": "ミーティング議事録（架空）",
+      "project": "atlas-connectome",
+      "tags": ["meeting", "minutes", "research"],
+      "audience": "lab",
+      "date": "2025-05-26"
     }
   }
 }

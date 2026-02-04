@@ -10,31 +10,32 @@
 
 （LLM初心者向け）
 - ここは“アプリの入口”です。
-- 実際のエージェント定義は agents.py、グラフは graph.py にあります。
+- 実際のエージェント定義は agent_impl/、グラフは graph_router.py / graph_supervisor.py にあります。
 - 設定は config.py から読み込みます。
 """
 
 from __future__ import annotations
 
 import argparse
+from typing import Tuple, Optional
 
 from langchain_core.messages import HumanMessage
 
-from .agents import (
-    build_meta_augmenter,
-    build_advisor_agent,
-    build_critic_agent,
-    build_fact_checker,
-    build_judge,
-    build_private_llm,
-    build_private_agent,
-    build_public_llm,
-    build_reviser_agent,
-    build_router,
-    build_web_agent,
-)
+from .agent_impl.common import build_private_llm, build_public_llm
+from .agent_impl.meta import build_meta_augmenter
+from .agent_impl.advisor import build_advisor_agent
+from .agent_impl.critic import build_critic_agent, build_verifier_agent
+from .agent_impl.fact_check import build_fact_checker
+from .agent_impl.judge import build_judge
+from .agent_impl.private import build_private_agent
+from .agent_impl.reviser import build_reviser_agent
+from .agent_impl.router import build_router
+from .agent_impl.web import build_web_agent
+from .agent_impl.user_interaction import UserInteractionAgent, build_user_interaction_agent
 from .config import load_settings
-from .graph import AgentState, build_graph, build_supervisor_graph
+from .graph_state import AgentState
+from .graph_router import build_graph
+from .graph_supervisor import build_supervisor_graph
 from .knowledge import build_private_rag_index
 
 
@@ -44,8 +45,19 @@ def run_once(
     mode: str = "auto",
     max_iterations: int = 3,
     flow: str = "router",
-) -> str:
-    """1回だけ質問して最終回答文字列を返す。"""
+    user_agent: Optional[UserInteractionAgent] = None,
+    conversation_history: Optional[list] = None,
+    asked_clarifications: Optional[set] = None,
+) -> Tuple[str, list]:
+    """1回だけ質問して最終回答文字列を返す。
+
+    user_agent が渡された場合、clarificationが必要なら対話して継続する。
+    conversation_history があれば過去の会話を引き継ぐ。
+    asked_clarifications は同じカテゴリの質問を何度も聞かないための記録。
+
+    Returns:
+        (answer, updated_history)
+    """
 
     settings = load_settings()
 
@@ -71,6 +83,18 @@ def run_once(
     )
     web_agent = build_web_agent(llm=public_llm, tavily_api_key=settings.tavily_api_key)
     advisor_agent = build_advisor_agent(llm=public_llm)
+    verifier_agent = build_verifier_agent(
+        llm=public_llm,
+        docs_dir=settings.private_docs_dir,
+        enable_rag=settings.enable_rag,
+        chroma_dir=settings.chroma_dir,
+        google_api_key=settings.google_api_key,
+        embedding_model=settings.gemini_embedding_model,
+        notion_api_key=settings.notion_api_key,
+        notion_database_id=settings.notion_database_id,
+        notion_page_ids=settings.notion_page_ids,
+        tavily_api_key=settings.tavily_api_key,
+    )
 
     # Router/critic/fact-check/reviser/judge は public_llm（=Gemini）で統一
     router = build_router(llm=public_llm)
@@ -97,6 +121,7 @@ def run_once(
             private_agent=private_agent,
             web_agent=web_agent,
             advisor_agent=advisor_agent,
+            critic_agent=verifier_agent,
         )
     else:
         graph = build_graph(
@@ -110,6 +135,13 @@ def run_once(
             reviser_agent=reviser_agent,
             judge=judge,
         )
+
+    # 会話履歴の初期化
+    history = list(conversation_history) if conversation_history else []
+    asked = asked_clarifications if asked_clarifications is not None else set()
+
+    # 今回の質問を履歴に追加
+    history.append({"role": "user", "content": question})
 
     state: AgentState = {
         "messages": [HumanMessage(content=question)],
@@ -131,15 +163,56 @@ def run_once(
         # supervisor flow fields (ignored by router flow)
         "next": "",
         "supervisor_steps": 0,
-        "supervisor_max_steps": 6,
+        "supervisor_max_steps": 5,
+        "supervisor_check": None,
+        "last_private_summary": "",
+        "last_web_summary": "",
+        "no_new_info_workers": [],
+        "worker_last_input": {},
     }
 
-    out = graph.invoke(state)
+    # 過去の会話コンテキストを追加（直近5ターンまで）
+    if len(history) > 1:
+        context_turns = history[-11:-1]  # 直近5往復（user+assistant）
+        if context_turns:
+            context_text = "\n".join(
+                f"{'User' if t['role'] == 'user' else 'Assistant'}: {t['content'][:200]}"
+                for t in context_turns
+            )
+            state["messages"].insert(0, HumanMessage(content=f"[Previous conversation]\n{context_text}\n\n[Current question]"))
 
-    # routed/analysisではfinal_answerが入る
-    if out.get("final_answer"):
-        return out["final_answer"]
-    return out["messages"][-1].content
+    # clarification ループ（user_agentがある場合のみ）
+    max_clarifications = 3
+    for _ in range(max_clarifications):
+        out = graph.invoke(state)
+
+        # stop_early かつ final_answer が質問形式 → clarification
+        if out.get("stop_early") and user_agent is not None:
+            clarification_q = (out.get("final_answer") or "").strip()
+            # 同じカテゴリの質問は1回のみ
+            clarification_key = clarification_q[:30]  # 質問の先頭30文字をキーに
+            if clarification_q and clarification_q.endswith("？") and clarification_key not in asked:
+                asked.add(clarification_key)
+                user_reply = user_agent.ask_user(clarification_q)
+                if not user_reply:
+                    # ユーザが回答しなかった場合は終了
+                    break
+                # 元の質問 + ユーザ回答 で再実行
+                augmented = f"{question}\n\n（補足: {user_reply}）"
+                state["messages"] = [HumanMessage(content=augmented)]
+                state["stop_early"] = False
+                state["final_answer"] = ""
+                state["meta_decision"] = None
+                continue
+
+        # 通常終了
+        break
+
+    # 回答を履歴に追加
+    answer = out.get("final_answer") or (out["messages"][-1].content if out.get("messages") else "")
+    history.append({"role": "assistant", "content": answer})
+
+    return answer, history
 
 
 def main() -> None:
@@ -189,25 +262,63 @@ def main() -> None:
             print(f"- {k}: {v}")
         return
 
-    if args.question:
-        print(run_once(args.question, mode=args.mode, max_iterations=args.max_iterations, flow=args.flow))
-        return
+    # ユーザ対話エージェントを構築
+    user_agent = build_user_interaction_agent(prompt_prefix="> ")
 
-    # 対話モード
-    print("Enter your question. Type 'exit' to quit.")
-    while True:
-        q = input("> ").strip()
-        if not q:
-            continue
-        if q.lower() in {"exit", "quit"}:
-            break
+    # セッション状態（会話履歴・clarification記録）
+    conversation_history: list = []
+    asked_clarifications: set = set()
+
+    # 初回質問があれば先に処理
+    if args.question:
         try:
-            answer = run_once(q, mode=args.mode, max_iterations=args.max_iterations, flow=args.flow)
-            print("\n" + answer + "\n")
+            answer, conversation_history = run_once(
+                args.question,
+                mode=args.mode,
+                max_iterations=args.max_iterations,
+                flow=args.flow,
+                user_agent=user_agent,
+                conversation_history=conversation_history,
+                asked_clarifications=asked_clarifications,
+            )
+            user_agent.show_message("\n" + answer + "\n")
         except Exception as e:
-            # 初心者向けに、落ちた理由をそのまま表示
-            print(f"ERROR: {e}")
-            print("Hint: check your .env (see .env.example).")
+            user_agent.show_message(f"ERROR: {e}")
+
+    # 対話モード（常駐チャットボット、Ctrl+Cで終了）
+    print("Lab Multi-Agent Chatbot started. Type 'exit' or Ctrl+C to quit.")
+    print("-" * 50)
+    try:
+        while True:
+            q = user_agent.get_question()
+            if not q:
+                continue
+            if q.lower() in {"exit", "quit"}:
+                break
+            if q.lower() == "clear":
+                conversation_history = []
+                asked_clarifications = set()
+                user_agent.show_message("[Session cleared]")
+                continue
+            try:
+                answer, conversation_history = run_once(
+                    q,
+                    mode=args.mode,
+                    max_iterations=args.max_iterations,
+                    flow=args.flow,
+                    user_agent=user_agent,
+                    conversation_history=conversation_history,
+                    asked_clarifications=asked_clarifications,
+                )
+                user_agent.show_message("\n" + answer + "\n")
+            except KeyboardInterrupt:
+                raise
+            except Exception as e:
+                # 初心者向けに、落ちた理由をそのまま表示
+                user_agent.show_message(f"ERROR: {e}")
+                user_agent.show_message("Hint: check your .env (see .env.example).")
+    except KeyboardInterrupt:
+        print("\nBye!")
 
 
 if __name__ == "__main__":

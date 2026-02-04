@@ -50,6 +50,96 @@ def _content_to_text(content) -> str:
   return str(content)
 
 
+def _supervisor_is_semantically_new(
+  *,
+  supervisor_llm,
+  previous: str,
+  current: str,
+) -> bool:
+  prev = (previous or "").strip()
+  curr = (current or "").strip()
+  if not curr:
+    return False
+  if not prev:
+    return True
+  if prev == curr:
+    return False
+
+  instruction = (
+    "あなたは意味的な重複判定器です。\n"
+    "PREVIOUS と CURRENT を比較し、CURRENT に新規情報があるか判断してください。\n"
+    "返答はJSONのみ: {\"is_new\": true|false, \"reason\": \"short\"}。\n"
+    "意味的に同じなら is_new=false。\n\n"
+    f"PREVIOUS:\n{prev}\n\n"
+    f"CURRENT:\n{curr}\n"
+  )
+
+  try:
+    from .agents import _extract_json_object
+
+    resp = supervisor_llm.invoke(instruction)
+    data = _extract_json_object(resp.content)
+    return bool(data.get("is_new"))
+  except Exception:
+    return prev != curr
+
+
+def _supervisor_needs_web(query: str) -> bool:
+  q = (query or "").lower()
+  return any(k in q for k in ["最新", "recent", "news", "web", "公開", "論文", "publication", "202"])
+
+
+def _supervisor_needs_verification(query: str) -> bool:
+  q = (query or "").lower()
+  return any(k in q for k in ["検証", "確認", "根拠", "出典", "真偽", "裏付け", "fact", "verify", "evidence"])
+
+
+def _supervisor_is_simple_request(query: str) -> bool:
+  q = (query or "").strip()
+  if not q:
+    return True
+  if len(q) > 60:
+    return False
+  complex_markers = [
+    "詳しく",
+    "詳細",
+    "深く",
+    "分析",
+    "比較",
+    "批判",
+    "批評",
+    "精査",
+    "検証",
+    "網羅",
+    "設計",
+    "理由",
+    "なぜ",
+    "review",
+    "rigor",
+    "推論",
+    "proof",
+    "数式",
+  ]
+  return not any(k in q for k in complex_markers)
+
+
+def _supervisor_worker_signature(state: "AgentState", worker: str) -> str:
+  q = str(state["messages"][0].content) if state.get("messages") else ""
+  private_summary = state.get("private_summary") or ""
+  web_summary = state.get("web_summary") or ""
+  final_answer = state.get("final_answer") or ""
+  check = state.get("supervisor_check") or ""
+  if worker == "private":
+    return f"q={q}"
+  if worker == "web":
+    return f"q={q}|private={private_summary}"
+  if worker == "advisor":
+    return f"q={q}|private={private_summary}|web={web_summary}"
+  if worker == "critic":
+    return f"q={q}|final={final_answer}|check={check}"
+  return f"q={q}|private={private_summary}|web={web_summary}|final={final_answer}"
+
+
 class AgentState(TypedDict):
   """グラフ全体で共有する状態。
 
@@ -89,6 +179,11 @@ class AgentState(TypedDict):
   next: str
   supervisor_steps: int
   supervisor_max_steps: int
+  supervisor_check: dict | None
+  last_private_summary: str
+  last_web_summary: str
+  no_new_info_workers: list[str]
+  worker_last_input: dict[str, str]
 
 
 def build_graph(
@@ -104,7 +199,6 @@ def build_graph(
   judge,
 ):
   """LangGraphのStateGraphを組み立てる。"""
-
   def _debug_enabled() -> bool:
     return os.environ.get("DEBUG", "0") == "1" or os.environ.get("AGENT_DEBUG", "0") == "1"
 
@@ -246,12 +340,8 @@ def build_graph(
       result = private_agent.invoke({"messages": state["messages"]})
       private_summary = _content_to_text(result["messages"][-1].content)
     except Exception as e:
-      # クォータ切れの場合は、最低限「内部文書（文書モード）」だけ返して止める
       if _is_quota_exhausted_error(e):
         q = str(state["messages"][0].content)
-        # embeddings/RAGは外部呼び出しになり得るので、強制的に enable_rag=False 相当の振る舞いにする
-        # ここでは knowledge.py の document mode を直接使うため、search_private_knowledge を enable_rag=False で呼ぶ
-        # NOTE: google_api_key は必須引数だが、document mode では使わないため空でも動く設計
         pk = search_private_knowledge(
           query=q,
           docs_dir=os.environ.get("PRIVATE_DOCS_DIR", "private_docs"),
@@ -295,10 +385,7 @@ def build_graph(
       raise
 
     _dbg("private.summary", private_summary, color="36")
-
-    state["messages"].append(
-      HumanMessage(content=private_summary, name="private_agent")
-    )
+    state["messages"].append(HumanMessage(content=private_summary, name="private_agent"))
     state["private_summary"] = private_summary
     return state
 
@@ -400,7 +487,6 @@ def build_graph(
     except Exception:
       _dbg("router.decision", str(decision), color="34")
 
-    # デバッグしやすいよう、判定を履歴に残す
     state["messages"].append(
       HumanMessage(
         content=f"[router] route={decision['route']} conf={decision['confidence']:.2f} reason={decision['reason']}",
@@ -565,6 +651,53 @@ def build_graph(
 
     final_answer = state.get("final_answer") or state.get("draft") or ""
 
+    report = state.get("fact_report") or {}
+    unsupported = report.get("unsupported_claims") if isinstance(report, dict) else None
+    if isinstance(unsupported, list) and unsupported:
+      block = "\n\n---\n\n## 要確認（根拠が不足/未検証）\n" + "\n".join(
+        f"- {str(c)[:300]}" for c in unsupported[:10]
+      )
+      final_answer = (final_answer + block).strip()
+
+    state["messages"].append(HumanMessage(content=final_answer, name="final"))
+    state["final_answer"] = final_answer
+    _dbg("final", final_answer, color="92")
+    return state
+
+  def judge_node(state: AgentState) -> AgentState:
+    """終了条件を判定し、必要ならfinal_answerを確定する。"""
+
+    fact_report = state.get("fact_report") or {
+      "unsupported_claims": [],
+      "needs_more_web": False,
+      "suggested_web_queries": [],
+    }
+    decision = judge(
+      draft=state.get("draft", ""),
+      critic=state.get("critic", ""),
+      fact_report=fact_report,
+      iteration=int(state.get("iteration", 0)),
+      max_iterations=int(state.get("max_iterations", 3)),
+    )
+
+    try:
+      _dbg("judge.decision", json.dumps(decision, ensure_ascii=False, indent=2), color="95")
+    except Exception:
+      _dbg("judge.decision", str(decision), color="95")
+
+    state["messages"].append(
+      HumanMessage(content=f"[judge] done={decision['done']} reason={decision['reason']}", name="judge")
+    )
+
+    if decision.get("done") or int(state.get("iteration", 0)) >= int(state.get("max_iterations", 3)):
+      state["final_answer"] = state.get("draft", "")
+    return state
+
+  def finalize_node(state: AgentState) -> AgentState:
+    """最終回答をmessagesに明示的に残す。"""
+
+    final_answer = state.get("final_answer") or state.get("draft") or ""
+
     # 念のため、unsupported_claims が残っている場合は末尾に『要確認』を付ける。
     report = state.get("fact_report") or {}
     unsupported = report.get("unsupported_claims") if isinstance(report, dict) else None
@@ -638,6 +771,14 @@ def build_graph(
   return workflow.compile()
 
 
+# Refactor shim: prefer split modules for new imports
+from .graph_state import AgentState as AgentState
+from .graph_router import build_graph as build_graph
+from .graph_supervisor import build_supervisor_graph as build_supervisor_graph
+
+__all__ = ["AgentState", "build_graph", "build_supervisor_graph"]
+
+
 def build_supervisor_graph(
   *,
   meta_augmenter,
@@ -645,6 +786,7 @@ def build_supervisor_graph(
   private_agent,
   web_agent,
   advisor_agent,
+  critic_agent,
   max_steps: int = 6,
 ):
   """Supervisor型（監督者）フロー。
@@ -793,6 +935,7 @@ def build_supervisor_graph(
 
   def private_node(state: AgentState) -> AgentState:
     try:
+      worker_signature = _supervisor_worker_signature(state, "private")
       result = private_agent.invoke({"messages": state["messages"]})
       private_summary = _content_to_text(result["messages"][-1].content)
     except Exception as e:
@@ -843,10 +986,30 @@ def build_supervisor_graph(
     _dbg("private.summary", private_summary, color="36")
     state["messages"].append(HumanMessage(content=private_summary, name="private_agent"))
     state["private_summary"] = private_summary
+
+    last = (state.get("last_private_summary") or "").strip()
+    now = (private_summary or "").strip()
+    no_new = bool(now) and not _supervisor_is_semantically_new(
+      supervisor_llm=supervisor_llm,
+      previous=last,
+      current=now,
+    )
+    state["last_private_summary"] = private_summary
+    no_new_workers = list(state.get("no_new_info_workers") or [])
+    if no_new:
+      if "private" not in no_new_workers:
+        no_new_workers.append("private")
+    else:
+      no_new_workers = [w for w in no_new_workers if w != "private"]
+    state["no_new_info_workers"] = no_new_workers
+    worker_last_input = dict(state.get("worker_last_input") or {})
+    worker_last_input["private"] = worker_signature
+    state["worker_last_input"] = worker_last_input
     return state
 
   def web_node(state: AgentState) -> AgentState:
     try:
+      worker_signature = _supervisor_worker_signature(state, "web")
       result = web_agent.invoke({"messages": state["messages"]})
       new_web_summary = _content_to_text(result["messages"][-1].content)
     except Exception as e:
@@ -872,10 +1035,30 @@ def build_supervisor_graph(
       web_summary = new_web_summary
     state["messages"].append(HumanMessage(content=new_web_summary, name="web_agent"))
     state["web_summary"] = web_summary
+
+    last = (state.get("last_web_summary") or "").strip()
+    now = (new_web_summary or "").strip()
+    no_new = bool(now) and not _supervisor_is_semantically_new(
+      supervisor_llm=supervisor_llm,
+      previous=last,
+      current=now,
+    )
+    state["last_web_summary"] = new_web_summary
+    no_new_workers = list(state.get("no_new_info_workers") or [])
+    if no_new:
+      if "web" not in no_new_workers:
+        no_new_workers.append("web")
+    else:
+      no_new_workers = [w for w in no_new_workers if w != "web"]
+    state["no_new_info_workers"] = no_new_workers
+    worker_last_input = dict(state.get("worker_last_input") or {})
+    worker_last_input["web"] = worker_signature
+    state["worker_last_input"] = worker_last_input
     return state
 
   def advisor_node(state: AgentState) -> AgentState:
     try:
+      worker_signature = _supervisor_worker_signature(state, "advisor")
       result = advisor_agent.invoke({"messages": state["messages"]})
       answer = _content_to_text(result["messages"][-1].content)
     except Exception as e:
@@ -897,6 +1080,64 @@ def build_supervisor_graph(
     _dbg("advisor.answer", answer, color="33")
     state["messages"].append(HumanMessage(content=answer, name="advisor"))
     state["final_answer"] = answer
+    worker_last_input = dict(state.get("worker_last_input") or {})
+    worker_last_input["advisor"] = worker_signature
+    state["worker_last_input"] = worker_last_input
+    return state
+
+  def critic_node(state: AgentState) -> AgentState:
+    """最終回答の妥当性を検証する（private/web にアクセス可能）。"""
+
+    answer = (state.get("final_answer") or "").strip()
+    if not answer:
+      state["messages"].append(HumanMessage(content="[critic] no answer to verify", name="critic"))
+      return state
+
+    q = str(state["messages"][0].content) if state.get("messages") else ""
+    payload = (
+      "ANSWER にハルシネーションや根拠不足がないか検証してください。\n"
+      "必要なら内部文書・Webをツールで二重確認する。\n"
+      "返答はJSONのみ。\n\n"
+      f"USER_QUESTION:\n{q}\n\n"
+      f"ANSWER:\n{answer}"
+    )
+
+    try:
+      worker_signature = _supervisor_worker_signature(state, "critic")
+      result = critic_agent.invoke({"messages": [HumanMessage(content=payload)]})
+      raw = _content_to_text(result["messages"][-1].content)
+      try:
+        from .agents import _extract_json_object
+
+        report = _extract_json_object(raw)
+      except Exception:
+        report = {"verdict": "needs_fix", "notes": "failed to parse verifier output", "raw": raw}
+    except Exception as e:
+      if _is_quota_exhausted_error(e):
+        state["final_answer"] = _quota_hint()
+        state["stop_early"] = True
+        state["messages"].append(HumanMessage(content="[critic] quota exhausted", name="critic"))
+        return state
+      if _is_tool_calling_unsupported_error(e):
+        state["final_answer"] = _tool_calling_hint()
+        state["stop_early"] = True
+        return state
+      if _is_model_not_found_error(e):
+        state["final_answer"] = _model_hint()
+        state["stop_early"] = True
+        return state
+      raise
+
+    state["supervisor_check"] = report
+    state["critic"] = raw
+    state["messages"].append(HumanMessage(content=f"[verify] {raw}", name="critic"))
+    try:
+      _dbg("supervisor.verify", json.dumps(report, ensure_ascii=False, indent=2), color="31")
+    except Exception:
+      _dbg("supervisor.verify", str(report), color="31")
+    worker_last_input = dict(state.get("worker_last_input") or {})
+    worker_last_input["critic"] = worker_signature
+    state["worker_last_input"] = worker_last_input
     return state
 
   def supervisor_node(state: AgentState) -> AgentState:
@@ -913,24 +1154,39 @@ def build_supervisor_graph(
     private_ok = bool((state.get("private_summary") or "").strip())
     web_ok = bool((state.get("web_summary") or "").strip())
     have_answer = bool((state.get("final_answer") or "").strip())
-
+    no_new_workers = set(state.get("no_new_info_workers") or [])
+    worker_last_input = dict(state.get("worker_last_input") or {})
+    simple_request = _supervisor_is_simple_request(q)
+    needs_web = _supervisor_needs_web(q)
+    verify_request = _supervisor_needs_verification(q)
+    check = state.get("supervisor_check") if isinstance(state.get("supervisor_check"), dict) else {}
+    unsupported = check.get("unsupported_claims") if isinstance(check, dict) else None
+    needs_followup = bool(check.get("needs_followup")) if isinstance(check, dict) else False
+    has_issues = bool(unsupported) or needs_followup or (check.get("verdict") == "needs_fix")
+    check_present = bool(check)
+    # 毎回渡されるプロンプト
     instruction = (
-      "You are the SUPERVISOR of a lab assistant multi-agent system.\n"
-      "Choose the next worker based on what is missing.\n"
+      "あなたはマルチエージェントのSUPERVISORです。\n"
+      "不足している情報に基づいて次のworkerを選んでください。\n"
       "Workers:\n"
-      "- private: search internal lab docs (RAG/private).\n"
-      "- web: search the public web (Tavily).\n"
-      "- advisor: synthesize and write the final user answer.\n"
+      "- private: 内部文書検索 (RAG/private)\n"
+      "- web: Web検索 (Tavily)\n"
+      "- critic: 回答の検証（private+web）\n"
+      "- advisor: 統合して最終回答を書く\n"
       "Rules:\n"
-      "- Output JSON ONLY.\n"
-      "- next must be one of: private, web, advisor, finish\n"
-      "- Prefer calling private first if internal facts are needed.\n"
-      "- Call web when the user asks for latest/public verification OR internal evidence is insufficient.\n"
-      "- Call advisor when you have enough evidence to answer.\n"
-      "- Choose finish ONLY if a final answer is already present.\n"
-      "JSON schema: {\"next\":\"private|web|advisor|finish\", \"reason\":\"short\"}\n"
+      "- 返答はJSONのみ。\n"
+      "- next は private, web, critic, advisor, finish のいずれか。\n"
+      "- 内部情報が必要なら private を優先。\n"
+      "- 最新/公開情報が必要なら web。\n"
+      "- 十分な根拠が揃ったら advisor。\n"
+      "- advisor の後に critic で検証。\n"
+      "- unresolved がない最終回答があれば finish。\n"
+      "- 以前に新情報なしだったworkerは避ける。\n"
+      "- 短文で簡易な質問は、最小のやり取りで完了（最大1回の検索→advisor→finish）。\n"
+      "- 難しい思考/精査タスクは、必要に応じて private/web/critic を増やす。\n"
+      "JSON schema: {\"next\":\"private|web|critic|advisor|finish\", \"reason\":\"short\"}\n"
       "\n"
-      f"STATE:\n- private_summary_present: {private_ok}\n- web_summary_present: {web_ok}\n- final_answer_present: {have_answer}\n"
+      f"STATE:\n- private_summary_present: {private_ok}\n- web_summary_present: {web_ok}\n- final_answer_present: {have_answer}\n- critic_report_present: {check_present}\n- critic_has_issues: {has_issues}\n- no_new_info_workers: {sorted(no_new_workers)}\n- simple_request: {simple_request}\n- needs_web: {needs_web}\n- verify_request: {verify_request}\n"
       f"USER_QUESTION:\n{q}\n"
     )
 
@@ -948,12 +1204,35 @@ def build_supervisor_graph(
         nxt = "web" if not web_ok else "advisor"
       reason = "fallback heuristic"
 
-    if nxt not in {"private", "web", "advisor", "finish"}:
+    if nxt not in {"private", "web", "critic", "advisor", "finish"}:
       nxt = "advisor"
+
+    current_signature = _supervisor_worker_signature(state, nxt)
+    if worker_last_input.get(nxt) == current_signature:
+      if nxt in {"private", "web"}:
+        nxt = "advisor"
+      elif nxt == "advisor":
+        nxt = "finish" if have_answer else "advisor"
+      elif nxt == "critic":
+        nxt = "finish" if have_answer else "advisor"
+
+    if nxt in {"private", "web"} and nxt in no_new_workers:
+      nxt = "critic" if have_answer else "advisor"
+
+    if simple_request and not have_answer:
+      if private_ok or web_ok:
+        nxt = "advisor"
+      else:
+        nxt = "web" if needs_web else "private"
+
+    if simple_request and have_answer and nxt == "critic" and not verify_request:
+      nxt = "finish"
 
     # finish は final_answer がある時だけ
     if nxt == "finish" and not have_answer:
       nxt = "advisor"
+    if nxt == "finish" and have_answer and not check_present and not (simple_request and not verify_request):
+      nxt = "critic"
 
     state["next"] = nxt
     state["messages"].append(HumanMessage(content=f"[supervisor] next={nxt} reason={reason}", name="supervisor"))
@@ -981,6 +1260,8 @@ def build_supervisor_graph(
       return "private"
     if nxt == "web":
       return "web"
+    if nxt == "critic":
+      return "critic"
     if nxt == "advisor":
       return "advisor"
     return "finalize"
@@ -994,6 +1275,7 @@ def build_supervisor_graph(
   workflow.add_node("private", private_node)
   workflow.add_node("web", web_node)
   workflow.add_node("advisor", advisor_node)
+  workflow.add_node("critic", critic_node)
   workflow.add_node("finalize", finalize_node)
 
   workflow.add_edge(START, "meta")
@@ -1002,6 +1284,7 @@ def build_supervisor_graph(
   workflow.add_conditional_edges("supervisor", _route_after_supervisor)
   workflow.add_conditional_edges("private", _back_or_end)
   workflow.add_conditional_edges("web", _back_or_end)
+  workflow.add_conditional_edges("critic", _back_or_end)
   workflow.add_conditional_edges("advisor", _back_or_end)
   workflow.add_edge("finalize", END)
 
